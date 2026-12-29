@@ -235,23 +235,21 @@ create or replace function public.apply_daily_check()
 returns trigger language plpgsql security definer set search_path=public as $$
 declare
   streak integer := 0;
-  cursor_date date := current_date;
-  success_count integer;
+  cursor_date date;
 begin
-  while exists (
-    select 1 from public.daily_checks
-    where profile_id=new.profile_id and checked_at=cursor_date and smoke_free=true
-  ) loop
-    streak := streak + 1;
-    cursor_date := cursor_date - 1;
-  end loop;
-
-  select count(*) into success_count
-  from public.daily_checks
-  where profile_id=new.profile_id and smoke_free=true;
+  if new.smoke_free then
+    cursor_date := new.checked_at;
+    while exists (
+      select 1 from public.daily_checks
+      where profile_id=new.profile_id and checked_at=cursor_date and smoke_free=true
+    ) loop
+      streak := streak + 1;
+      cursor_date := cursor_date - 1;
+    end loop;
+  end if;
 
   update public.profiles set
-    smoke_free_days=success_count,
+    smoke_free_days=streak,
     current_streak=streak,
     longest_streak=greatest(longest_streak,streak),
     points=points + case when new.smoke_free then 10 else 0 end,
@@ -259,10 +257,19 @@ begin
     updated_at=now()
   where id=new.profile_id;
 
+  update public.puzzle_progress set
+    stage=case
+      when streak >= 7 then 3
+      when streak >= 3 then 2
+      else 1
+    end,
+    updated_at=now()
+  where profile_id=new.profile_id;
+
   insert into public.user_badges(profile_id,badge_code)
   select new.profile_id, code
   from public.badges
-  where (requirement_type='checkins' and success_count >= requirement_value)
+  where (requirement_type='checkins' and streak >= requirement_value)
      or (requirement_type='streak' and streak >= requirement_value)
   on conflict do nothing;
 

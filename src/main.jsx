@@ -111,7 +111,8 @@ function App() {
         });
       }
 
-      const today = new Date().toISOString().slice(0, 10);
+      const todayDate = new Date();
+      const today = `${todayDate.getFullYear()}-${String(todayDate.getMonth() + 1).padStart(2, '0')}-${String(todayDate.getDate()).padStart(2, '0')}`;
       const { data: check } = await supabase
         .from('daily_checks')
         .select('smoke_free')
@@ -142,28 +143,40 @@ function App() {
   }, []);
 
   async function answerDaily(smokeFree) {
-    const nextDays = smokeFree ? days + 1 : days;
-    if (smokeFree) setDays(nextDays);
+    if (answeredToday) {
+      setCheckOpen(false);
+      return;
+    }
+
+    const today = new Date();
+    const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+    if (supabase && profileId) {
+      const { error } = await supabase.from('daily_checks').upsert({
+        profile_id: profileId,
+        checked_at: localDate,
+        smoke_free: smokeFree,
+      }, { onConflict: 'profile_id,checked_at' });
+
+      if (error) {
+        console.error('禁煙記録を保存できませんでした:', error.message);
+        return;
+      }
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('smoke_free_days')
+        .eq('id', profileId)
+        .single();
+
+      if (profile) setDays(profile.smoke_free_days);
+    } else if (smokeFree) {
+      setDays((value) => value + 1);
+    }
 
     localStorage.setItem('answeredToday', new Date().toDateString());
     setAnsweredToday(true);
     setCheckOpen(false);
-
-    if (supabase && profileId) {
-      const today = new Date().toISOString().slice(0, 10);
-      await supabase.from('daily_checks').upsert({
-        profile_id: profileId,
-        checked_at: today,
-        smoke_free: smokeFree,
-      }, { onConflict: 'profile_id,checked_at' });
-
-      await supabase.from('profiles').upsert({
-        id: profileId,
-        display_name: 'あなた',
-        smoke_free_days: nextDays,
-        updated_at: new Date().toISOString(),
-      });
-    }
   }
 
   async function placeCard(category) {
