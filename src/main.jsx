@@ -32,6 +32,7 @@ function App() {
   const [shareOpen, setShareOpen] = useState(false);
   const [friends, setFriends] = useState([]);
   const [profileId, setProfileId] = useState(null);
+  const [sessionId, setSessionId] = useState(null);
 
   const stages = [
     { title: '最初の一歩', icon: '🌱', unlocked: true },
@@ -43,13 +44,33 @@ function App() {
 
   useEffect(() => {
     if (!complete || !supabase || !profileId) return;
+
     supabase.from('puzzle_progress').upsert({
       profile_id: profileId,
       stage: 1,
       cleared_cards: cards.length,
+      total_clears: 1,
       updated_at: new Date().toISOString(),
+    }, { onConflict: 'profile_id' });
+
+    supabase.from('user_badges').upsert({
+      profile_id: profileId,
+      badge_code: 'first_puzzle',
+    }, { onConflict: 'profile_id,badge_code' });
+
+    supabase.from('app_events').insert({
+      profile_id: profileId,
+      event_type: 'puzzle_completed',
+      event_data: { stage: 1, cards: cards.length },
     });
-  }, [complete, profileId]);
+
+    if (sessionId) {
+      supabase.from('puzzle_sessions').update({
+        completed: true,
+        completed_at: new Date().toISOString(),
+      }).eq('id', sessionId);
+    }
+  }, [complete, profileId, sessionId]);
 
   useEffect(() => {
     localStorage.setItem('smokeFreeDays', String(days));
@@ -145,9 +166,38 @@ function App() {
     }
   }
 
-  function placeCard(category) {
+  async function placeCard(category) {
     if (!selected) return;
-    if (selected.category === category) {
+
+    const correct = selected.category === category;
+    let activeSessionId = sessionId;
+
+    if (supabase && profileId) {
+      if (!activeSessionId) {
+        const { data } = await supabase.from('puzzle_sessions').insert({
+          profile_id: profileId,
+          stage: 1,
+          moves: 0,
+          hints_used: hint ? 1 : 0,
+        }).select('id').single();
+        if (data) {
+          activeSessionId = data.id;
+          setSessionId(data.id);
+        }
+      }
+
+      if (activeSessionId) {
+        await supabase.from('puzzle_moves').insert({
+          session_id: activeSessionId,
+          card_id: selected.id,
+          selected_category: category,
+          correct,
+          move_number: history.length + 1,
+        });
+      }
+    }
+
+    if (correct) {
       setHistory((value) => [...value, { card: selected, category }]);
       setPlaced((value) => [...value, selected]);
       setRemaining((value) => value.filter((card) => card.id !== selected.id));
@@ -167,6 +217,7 @@ function App() {
   }
 
   function resetPuzzle() {
+    setSessionId(null);
     setRemaining(cards);
     setPlaced([]);
     setSelected(null);
