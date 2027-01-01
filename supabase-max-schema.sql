@@ -57,6 +57,8 @@ create table if not exists public.puzzle_progress (
 alter table public.puzzle_progress add column if not exists total_clears integer not null default 0;
 alter table public.puzzle_progress add column if not exists best_moves integer;
 alter table public.puzzle_progress add column if not exists best_time_seconds integer;
+alter table public.puzzle_progress drop constraint if exists puzzle_progress_stage_check;
+alter table public.puzzle_progress add constraint puzzle_progress_stage_check check (stage between 1 and 500);
 
 create table if not exists public.puzzle_sessions (
   id uuid primary key default gen_random_uuid(),
@@ -289,4 +291,3 @@ where privacy='public';
 grant usage on schema public to anon, authenticated;
 grant select on public.badges, public.leaderboard to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.daily_checks, public.puzzle_progress, public.puzzle_sessions, public.puzzle_moves, public.user_badges, public.friendships, public.support_messages, public.app_events to authenticated;
-
