@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "php:serve": "npm run build && php -S 127.0.0.1:8080 router.php"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
