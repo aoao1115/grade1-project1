@@ -1,0 +1,6 @@
+.env*
+.venv/
+dist/
+node_modules/
+.git/
+.vercel/

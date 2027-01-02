@@ -20,6 +20,12 @@ create table if not exists public.puzzle_progress (
   profile_id uuid primary key references public.profiles(id) on delete cascade,
   stage integer not null default 1,
   cleared_cards integer not null default 0,
+  word_stage integer not null default 0 check (word_stage between 0 and 499),
+  word_unlocked_stage integer not null default 0 check (word_unlocked_stage between 0 and 499),
+  crossword_stage integer not null default 0 check (crossword_stage between 0 and 499),
+  crossword_unlocked_stage integer not null default 0 check (crossword_unlocked_stage between 0 and 499),
+  memory_stage integer not null default 0 check (memory_stage between 0 and 499),
+  memory_unlocked_stage integer not null default 0 check (memory_unlocked_stage between 0 and 499),
   updated_at timestamptz not null default now()
 );
 

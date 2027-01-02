@@ -294,6 +294,19 @@ function memoryPairCount(stageIndex) {
   return Math.min(5 + Math.floor(stageIndex / 25), 20);
 }
 
+const puzzleProgressFields = [
+  ['word_stage', 'puzzleStage'],
+  ['word_unlocked_stage', 'unlockedPuzzleStage'],
+  ['crossword_stage', 'crosswordStage'],
+  ['crossword_unlocked_stage', 'crosswordUnlockedStage'],
+  ['memory_stage', 'memoryStage'],
+  ['memory_unlocked_stage', 'memoryUnlockedStage'],
+];
+
+function savedStage(key) {
+  return Math.min(499, Math.max(0, Math.floor(Number(localStorage.getItem(key)) || 0)));
+}
+
 const puzzleStages = Array.from({ length: 500 }, (_, index) => {
   const number = index + 1;
   const theme = chapterThemes[index % chapterThemes.length];
@@ -363,6 +376,7 @@ function App() {
   const [nameSaving, setNameSaving] = useState(false);
   const [nameSaveError, setNameSaveError] = useState('');
   const [profileLoadError, setProfileLoadError] = useState('');
+  const [progressSaveError, setProgressSaveError] = useState('');
   const [dailySaving, setDailySaving] = useState(false);
   const [dailyRecordError, setDailyRecordError] = useState('');
   const [crosswordStageIndex, setCrosswordStageIndex] = useState(() => Math.min(Number(localStorage.getItem('crosswordStage') || 0), 499));
@@ -399,6 +413,7 @@ function App() {
   const [shareOpen, setShareOpen] = useState(false);
   const [friends, setFriends] = useState([]);
   const [profileId, setProfileId] = useState(null);
+  const progressWriteQueueRef = useRef(Promise.resolve());
   const [sessionId, setSessionId] = useState(null);
   const [moves, setMoves] = useState(0);
   const [mistakes, setMistakes] = useState(0);
@@ -424,12 +439,84 @@ function App() {
 
   const complete = game.placed.length === cards.length;
 
+  async function syncPuzzleProgress(userId) {
+    const fields = puzzleProgressFields.map(([field]) => field).join(', ');
+    const { data, error } = await supabase
+      .from('puzzle_progress')
+      .select(fields)
+      .eq('profile_id', userId)
+      .maybeSingle();
+    if (error) throw error;
+
+    const local = Object.fromEntries(puzzleProgressFields.map(([, key]) => [key, savedStage(key)]));
+    const remote = data || {};
+    const pairs = [
+      ['puzzleStage', 'unlockedPuzzleStage', 'word_stage', 'word_unlocked_stage'],
+      ['crosswordStage', 'crosswordUnlockedStage', 'crossword_stage', 'crossword_unlocked_stage'],
+      ['memoryStage', 'memoryUnlockedStage', 'memory_stage', 'memory_unlocked_stage'],
+    ];
+    for (const [stageKey, unlockedKey, stageField, unlockedField] of pairs) {
+      const unlocked = Math.max(local[unlockedKey], Math.min(499, Math.max(0, Number(remote[unlockedField]) || 0)));
+      const stage = Math.min(unlocked, Math.max(local[stageKey], Math.min(499, Math.max(0, Number(remote[stageField]) || 0))));
+      local[stageKey] = stage;
+      local[unlockedKey] = unlocked;
+    }
+
+    for (const [field, key] of puzzleProgressFields) localStorage.setItem(key, String(local[key]));
+    setStageIndex(local.puzzleStage);
+    setUnlockedStage(local.unlockedPuzzleStage);
+    setChapterIndex(Math.floor(local.puzzleStage / 50));
+    setGame(createGame(puzzleStages[local.puzzleStage].cards));
+    setCrosswordStageIndex(local.crosswordStage);
+    setCrosswordUnlockedStage(local.crosswordUnlockedStage);
+    setCrosswordPuzzle(generateCrossword(local.crosswordStage));
+    setMemoryStageIndex(local.memoryStage);
+    setMemoryUnlockedStage(local.memoryUnlockedStage);
+    setMemorySymbolsForStage(memorySymbolBank.slice(0, memoryPairCount(local.memoryStage)));
+
+    const { error: saveError } = await supabase.from('puzzle_progress').upsert({
+      profile_id: userId,
+      word_stage: local.puzzleStage,
+      word_unlocked_stage: local.unlockedPuzzleStage,
+      crossword_stage: local.crosswordStage,
+      crossword_unlocked_stage: local.crosswordUnlockedStage,
+      memory_stage: local.memoryStage,
+      memory_unlocked_stage: local.memoryUnlockedStage,
+    }, { onConflict: 'profile_id' });
+    if (saveError) throw saveError;
+    setProgressSaveError('');
+  }
+
+  function queuePuzzleProgressSave(userId = profileId) {
+    if (!supabase || !userId) return;
+    progressWriteQueueRef.current = progressWriteQueueRef.current
+      .then(async () => {
+        const values = Object.fromEntries(puzzleProgressFields.map(([field, key]) => [field, savedStage(key)]));
+        const { error } = await supabase.from('puzzle_progress').upsert({
+          profile_id: userId,
+          word_stage: values.puzzleStage,
+          word_unlocked_stage: values.unlockedPuzzleStage,
+          crossword_stage: values.crosswordStage,
+          crossword_unlocked_stage: values.crosswordUnlockedStage,
+          memory_stage: values.memoryStage,
+          memory_unlocked_stage: values.memoryUnlockedStage,
+        }, { onConflict: 'profile_id' });
+        if (error) throw error;
+        setProgressSaveError('');
+      })
+      .catch((error) => {
+        console.error('パズルの進捗を同期できませんでした:', error.message);
+        setProgressSaveError('進捗をアカウントに保存できませんでした。通信を確認してください。');
+      });
+  }
+
   useEffect(() => {
     if (!complete) return;
     const nextUnlocked = Math.min(499, Math.max(unlockedStage, stageIndex + 1));
     setUnlockedStage(nextUnlocked);
     setChapterIndex(Math.floor(nextUnlocked / 50));
     localStorage.setItem('unlockedPuzzleStage', String(nextUnlocked));
+    queuePuzzleProgressSave();
     setScreen('result');
   }, [complete, stageIndex, unlockedStage]);
 
@@ -503,8 +590,8 @@ function App() {
 
   useEffect(() => {
     if (!supabase) {
-      setProfileLoadError('メールアドレスとパスワードでログインするには、Supabaseの認証設定が必要です。');
-      setScreen('profileError');
+      setDisplayName(localStorage.getItem('displayName') || 'ゲスト');
+      setScreen('home');
       return;
     }
 
@@ -519,6 +606,7 @@ function App() {
           return;
         }
         setProfileId(user.id);
+        await syncPuzzleProgress(user.id);
 
         let { data: profile, error: profileError } = await supabase
           .from('profiles')
@@ -646,6 +734,7 @@ function App() {
         const loginName = profile?.display_name?.trim() || data.user.user_metadata?.display_name?.trim() || '';
         if (loginName && !['あなた', 'ユーザー'].includes(loginName)) {
           setProfileId(userId);
+          await syncPuzzleProgress(userId);
           localStorage.setItem('displayName', loginName);
           setDisplayName(loginName);
           setPasswordInput('');
@@ -677,7 +766,10 @@ function App() {
         const { data, error } = await supabase.auth.signUp({
           email: emailInput.trim(),
           password: passwordInput,
-          options: { data: { display_name: name } },
+          options: {
+            data: { display_name: name },
+            emailRedirectTo: window.location.origin,
+          },
         });
         if (error) throw error;
         if (!data.user) throw new Error('アカウントを作成できませんでした。');
@@ -699,6 +791,7 @@ function App() {
       if (profileError) throw profileError;
 
       setProfileId(userId);
+      await syncPuzzleProgress(userId);
       localStorage.setItem('displayName', name);
       setDisplayName(name);
       setPasswordInput('');
@@ -871,6 +964,7 @@ function App() {
     setStageIndex(index);
     setSessionId(null);
     sessionIdRef.current = null;
+    queuePuzzleProgressSave();
     setGameSaveError('');
     setGame(createGame(puzzleStages[index].cards));
     setSelected(null);
@@ -910,6 +1004,7 @@ function App() {
     setCrosswordStageIndex(index);
     setCrosswordPuzzle(puzzle);
     localStorage.setItem('crosswordStage', String(index));
+    queuePuzzleProgressSave();
     setCrosswordAnswers({});
     setCrosswordChecked(false);
     setActiveCrosswordClue(puzzle.clues.find((clue) => clue.direction === 'across')?.id || puzzle.clues[0]?.id || '');
@@ -933,6 +1028,7 @@ function App() {
     setMemoryStageIndex(index);
     setMemorySymbolsForStage(symbols);
     localStorage.setItem('memoryStage', String(index));
+    queuePuzzleProgressSave();
     setMemoryCards(cards);
     setMemoryOpen([]);
     setMemoryMatched([]);
@@ -957,6 +1053,7 @@ function App() {
         const nextUnlocked = Math.max(memoryUnlockedStage, memoryStageIndex + 1);
         setMemoryUnlockedStage(nextUnlocked);
         localStorage.setItem('memoryUnlockedStage', String(nextUnlocked));
+        queuePuzzleProgressSave();
       }
       setMemoryOpen([]);
       return;
@@ -979,6 +1076,7 @@ function App() {
       const nextUnlocked = Math.max(crosswordUnlockedStage, crosswordStageIndex + 1);
       setCrosswordUnlockedStage(nextUnlocked);
       localStorage.setItem('crosswordUnlockedStage', String(nextUnlocked));
+      queuePuzzleProgressSave();
     }
   }
 
@@ -1056,7 +1154,7 @@ function App() {
       {!['loading', 'nameSetup', 'profileError'].includes(screen) && (
         <header className="topbar">
           <button className="brand" onClick={() => setScreen('home')} aria-label="ホームへ">
-            <span className="brand-mark">✕</span><span>禁煙パズル</span>
+            <span className="brand-mark">✦</span><span>パズルクエスト</span>
           </button>
           <button className="avatar" aria-label="プロフィール">{displayName.slice(0, 1) || '？'}</button>
         </header>
@@ -1520,6 +1618,7 @@ function App() {
               <h1>パズルの進捗</h1>
               <p>それぞれの冒険の進み具合を確認して、続きから挑戦しよう。</p>
             </div>
+            {progressSaveError && <p className="daily-record-error" role="alert">{progressSaveError}</p>}
             <div className="progress-puzzle-list">
               {[
                 {
